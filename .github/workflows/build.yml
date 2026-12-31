@@ -53,17 +53,19 @@ jobs:
                "        FcPattern* pSharp = FcPatternDuplicate(pPattern);\n"
                "        FcPatternDel(pSharp, FC_AUTOHINT);\n"
                "        FcPatternAddBool(pSharp, FC_AUTOHINT, FcTrue);\n"
+               "        FcPatternDel(pSharp, FC_HINTING);\n"
+               "        FcPatternAddBool(pSharp, FC_HINTING, FcTrue);\n"
+               "        FcPatternDel(pSharp, FC_HINT_STYLE);\n"
+               "        FcPatternAddInteger(pSharp, FC_HINT_STYLE, FC_HINT_SLIGHT);\n"
                "        font_face = cairo_ft_font_face_create_for_pattern(pSharp);\n"
                "        FcPatternDestroy(pSharp);\n"),
-              before("        cairo_glyphs.push_back(aGlyph);\n",
-                     "        if (!rLayout.GetOrientation() && !bVertical)\n"
-                     "            aGlyph.x = std::floor(aGlyph.x * nXScale + 0.5) / nXScale;\n\n"),
               before("    CairoFontsCache::CacheId aId = makeCacheId(rLayout);\n\n    std::vector<int>::const_iterator aEnd",
                      "    cairo_font_options_t* pSharpOptions = cairo_font_options_create();\n"
                      "    cairo_get_font_options(cr, pSharpOptions);\n"
                      "    if (!bDisableAA)\n"
                      "        cairo_font_options_set_antialias(pSharpOptions, CAIRO_ANTIALIAS_GRAY);\n"
-                     "    cairo_font_options_set_hint_style(pSharpOptions, CAIRO_HINT_STYLE_FULL);\n"
+                     "    cairo_font_options_set_hint_style(pSharpOptions, CAIRO_HINT_STYLE_SLIGHT);\n"
+                     "    cairo_font_options_set_hint_metrics(pSharpOptions, CAIRO_HINT_METRICS_OFF);\n"
                      "    cairo_set_font_options(cr, pSharpOptions);\n"
                      "    cairo_font_options_destroy(pSharpOptions);\n\n"),
           ])
