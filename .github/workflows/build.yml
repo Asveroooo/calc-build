@@ -92,6 +92,49 @@ jobs:
                      "    cairo_set_font_options(cr, pSharpOptions);\n"
                      "    cairo_font_options_destroy(pSharpOptions);\n\n"),
           ])
+          X = 'engine/sc/source/filter/xml/'
+          patch(X + 'XMLExportDatabaseRanges.cxx', [
+              before("        SvXMLElementExport aElemDR(mrExport, XML_NAMESPACE_TABLE, XML_DATABASE_RANGE, true, true);\n",
+                     "        const ScTableStyleParam* pStyle = rData.GetTableStyleInfo();\n"
+                     "        if (pStyle && (mrExport.getSaneDefaultVersion() & SvtSaveOptions::ODFSVER_EXTENDED))\n"
+                     "        {\n"
+                     "            auto addFlag = [this](XMLTokenEnum eName, bool b) {\n"
+                     "                mrExport.AddAttribute(XML_NAMESPACE_LO_EXT, eName, b ? XML_TRUE : XML_FALSE);\n"
+                     "            };\n"
+                     "            mrExport.AddAttribute(XML_NAMESPACE_LO_EXT, XML_STYLE_NAME, pStyle->maStyleID);\n"
+                     "            addFlag(XML_USE_BANDING_ROWS_STYLES, pStyle->mbRowStripes);\n"
+                     "            addFlag(XML_USE_BANDING_COLUMNS_STYLES, pStyle->mbColumnStripes);\n"
+                     "            addFlag(XML_USE_FIRST_COLUMN_STYLES, pStyle->mbFirstColumn);\n"
+                     "            addFlag(XML_USE_LAST_COLUMN_STYLES, pStyle->mbLastColumn);\n"
+                     "        }\n\n"),
+          ])
+          patch(X + 'xmldrani.hxx', [
+              before("    std::unique_ptr<ScDBData> ConvertToDBData(const OUString& rName);\n",
+                     "    ScTableStyleParam maTableStyle;\n"
+                     "    bool mbHasTableStyle = false;\n\n"),
+          ])
+          patch(X + 'xmldrani.cxx', [
+              before("                case XML_ELEMENT( TABLE, XML_REFRESH_DELAY ):\n",
+                     "                case XML_ELEMENT( LO_EXT, XML_STYLE_NAME ):\n"
+                     "                    maTableStyle.maStyleID = aIter.toString();\n"
+                     "                    mbHasTableStyle = true;\n"
+                     "                    break;\n"
+                     "                case XML_ELEMENT( LO_EXT, XML_USE_BANDING_ROWS_STYLES ):\n"
+                     "                    maTableStyle.mbRowStripes = IsXMLToken( aIter, XML_TRUE );\n"
+                     "                    break;\n"
+                     "                case XML_ELEMENT( LO_EXT, XML_USE_BANDING_COLUMNS_STYLES ):\n"
+                     "                    maTableStyle.mbColumnStripes = IsXMLToken( aIter, XML_TRUE );\n"
+                     "                    break;\n"
+                     "                case XML_ELEMENT( LO_EXT, XML_USE_FIRST_COLUMN_STYLES ):\n"
+                     "                    maTableStyle.mbFirstColumn = IsXMLToken( aIter, XML_TRUE );\n"
+                     "                    break;\n"
+                     "                case XML_ELEMENT( LO_EXT, XML_USE_LAST_COLUMN_STYLES ):\n"
+                     "                    maTableStyle.mbLastColumn = IsXMLToken( aIter, XML_TRUE );\n"
+                     "                    break;\n"),
+              before("    pDoc->PrepareQuery(mpQueryParam->nTab, *mpQueryParam);\n",
+                     "    if (mbHasTableStyle)\n"
+                     "        pData->SetTableStyleInfo(maTableStyle);\n\n"),
+          ])
           PY
           git diff
       - uses: actions/cache/restore@v6
