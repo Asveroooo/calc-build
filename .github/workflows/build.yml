@@ -1,0 +1,83 @@
+name: build
+on: workflow_dispatch
+defaults:
+  run:
+    shell: bash
+jobs:
+  so:
+    runs-on: ubuntu-24.04
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/ccache
+      CCACHE_MAXSIZE: 5G
+    steps:
+      - name: Disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af
+          df -h .
+      - name: Deps
+        run: |
+          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get update
+          sudo apt-get build-dep -y libreoffice
+          sudo apt-get install -y gperf flex bison nasm zip meson ccache
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;29.0.14206865" >/dev/null || true
+          test -f $ANDROID_HOME/ndk/29.0.14206865/meta/abis.json
+      - name: Source
+        run: |
+          git clone --depth 1 --branch cp-26.04.6-2 https://gerrit.collaboraoffice.com/online src
+          cd src
+          git rev-parse HEAD | grep '^38e5d6ebe'
+      - name: Patch
+        run: |
+          cd src
+          python3 - <<'EOF'
+          p = 'engine/sc/source/ui/view/gridwin4.cxx'
+          s = open(p).read()
+          def before(anchor, add):
+              global s
+              assert s.count(anchor) == 1, anchor
+              s = s.replace(anchor, add + anchor)
+          before("    ScOutputData aOutputData(&rDevice, OUTTYPE_WINDOW,",
+                 "    // zoom-independent reference for text widths\n"
+                 "    ScopedVclPtrInstance<VirtualDevice> xTileFmtDev;\n"
+                 "    xTileFmtDev->SetMapMode(MapMode(MapUnit::Map100thMM));\n\n")
+          before("    // draw the content\n    DrawContent(rDevice, aTabInfo, aOutputData, true);",
+                 "    aOutputData.SetFmtDevice(xTileFmtDev.get());\n\n")
+          open(p, 'w').write(s)
+          EOF
+          git diff
+          git diff --numstat | grep -P '^6\t0\t'
+      - uses: actions/cache/restore@v6
+        with:
+          path: ccache
+          key: ccache-${{ github.run_id }}
+          restore-keys: ccache-
+      - name: Build
+        timeout-minutes: 300
+        run: |
+          cd src/engine
+          ./autogen.sh --with-distro=CPAndroidAarch64 --with-android-ndk=$ANDROID_HOME/ndk/29.0.14206865 --with-android-sdk=$ANDROID_HOME --with-parallelism=4
+          make 2>&1 | tee ../../build.log
+          if ! find . -name liblo-native-code.so | grep -q .; then
+            make -C android/source 2>&1 | tee -a ../../build.log
+          fi
+      - uses: actions/cache/save@v6
+        if: always()
+        with:
+          path: ccache
+          key: ccache-${{ github.run_id }}
+      - name: Collect
+        if: always()
+        run: |
+          mkdir out
+          tail -n 2000 build.log > out/build-tail.log || true
+          f=$(find src -name liblo-native-code.so -printf '%s %p\n' | sort -n | sed -n '1s/^[0-9]* //p')
+          if [ -n "$f" ]; then cp "$f" out/; fi
+          ls -l out
+          df -h .
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: hasil
+          path: out
