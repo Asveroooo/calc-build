@@ -48,23 +48,46 @@ jobs:
                      "    aOutputData.SetFmtDevice(xTileFmtDev.get());\n\n"),
           ])
           patch('engine/vcl/unx/generic/gdi/cairotextrender.cxx', [
-              before("#include <deque>\n", "#include <fontconfig/fontconfig.h>\n"),
+              before("#include <deque>\n",
+                     "#include <fontconfig/fontconfig.h>\n"
+                     "#include <cstdio>\n"
+                     "namespace {\n"
+                     "struct SharpConf { int hint; int autoh; int round; };\n"
+                     "const SharpConf& sharpConf()\n"
+                     "{\n"
+                     "    static const SharpConf c = [] {\n"
+                     "        SharpConf v{1, 1, 0};\n"
+                     "        if (FILE* f = std::fopen(\"/data/data/com.collabora.libreoffice.snapshot/font.txt\", \"r\"))\n"
+                     "        {\n"
+                     "            int h, a, r;\n"
+                     "            if (std::fscanf(f, \"%d %d %d\", &h, &a, &r) == 3 && h >= 0 && h <= 3)\n"
+                     "                v = SharpConf{h, a != 0, r != 0};\n"
+                     "            std::fclose(f);\n"
+                     "        }\n"
+                     "        return v;\n"
+                     "    }();\n"
+                     "    return c;\n"
+                     "}\n"
+                     "}\n"),
               ("        font_face = cairo_ft_font_face_create_for_pattern(pPattern);\n",
                "        FcPattern* pSharp = FcPatternDuplicate(pPattern);\n"
                "        FcPatternDel(pSharp, FC_AUTOHINT);\n"
-               "        FcPatternAddBool(pSharp, FC_AUTOHINT, FcTrue);\n"
+               "        FcPatternAddBool(pSharp, FC_AUTOHINT, sharpConf().autoh ? FcTrue : FcFalse);\n"
                "        FcPatternDel(pSharp, FC_HINTING);\n"
-               "        FcPatternAddBool(pSharp, FC_HINTING, FcTrue);\n"
+               "        FcPatternAddBool(pSharp, FC_HINTING, sharpConf().hint ? FcTrue : FcFalse);\n"
                "        FcPatternDel(pSharp, FC_HINT_STYLE);\n"
-               "        FcPatternAddInteger(pSharp, FC_HINT_STYLE, FC_HINT_SLIGHT);\n"
+               "        FcPatternAddInteger(pSharp, FC_HINT_STYLE, sharpConf().hint);\n"
                "        font_face = cairo_ft_font_face_create_for_pattern(pSharp);\n"
                "        FcPatternDestroy(pSharp);\n"),
+              before("        cairo_glyphs.push_back(aGlyph);\n",
+                     "        if (sharpConf().round && !rLayout.GetOrientation() && !bVertical)\n"
+                     "            aGlyph.x = std::floor(aGlyph.x * nXScale + 0.5) / nXScale;\n\n"),
               before("    CairoFontsCache::CacheId aId = makeCacheId(rLayout);\n\n    std::vector<int>::const_iterator aEnd",
                      "    cairo_font_options_t* pSharpOptions = cairo_font_options_create();\n"
                      "    cairo_get_font_options(cr, pSharpOptions);\n"
                      "    if (!bDisableAA)\n"
                      "        cairo_font_options_set_antialias(pSharpOptions, CAIRO_ANTIALIAS_GRAY);\n"
-                     "    cairo_font_options_set_hint_style(pSharpOptions, CAIRO_HINT_STYLE_SLIGHT);\n"
+                     "    cairo_font_options_set_hint_style(pSharpOptions, static_cast<cairo_hint_style_t>(sharpConf().hint + 1));\n"
                      "    cairo_font_options_set_hint_metrics(pSharpOptions, CAIRO_HINT_METRICS_OFF);\n"
                      "    cairo_set_font_options(cr, pSharpOptions);\n"
                      "    cairo_font_options_destroy(pSharpOptions);\n\n"),
