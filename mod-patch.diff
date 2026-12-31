@@ -1,0 +1,640 @@
+diff --git a/android/lib/src/main/cpp/androidapp.cpp b/android/lib/src/main/cpp/androidapp.cpp
+index 90c2340ff..94d9056f0 100644
+--- a/android/lib/src/main/cpp/androidapp.cpp
++++ b/android/lib/src/main/cpp/androidapp.cpp
+@@ -24,19 +24,50 @@
+ #include <COKit/COKit.hxx>
+ 
+ #include <osl/detail/android-bootstrap.h>
++#include <atomic>
++#include <memory>
++#include <mutex>
++#include <vector>
++#include <DocumentBroker.hpp>
++#include <common/MobileApp.hpp>
+ 
+ const int SHOW_JS_MAXLEN = 70;
+ 
+ int coolwsd_server_socket_fd = -1;
+ 
+ const char* user_name;
++const char* copyJavaString(JNIEnv* pEnv, jstring aJavaString);
+ 
+-static std::string fileURL;
+-static int fakeClientFd;
+-static int closeNotificationPipeForForwardingThread[2] = {-1, -1};
++struct Doc
++{
++    jobject activity = nullptr;
++    unsigned id = 0;
++    int fd = -1;
++    int closePipe[2] = {-1, -1};
++    bool closing = false;
++    std::string url;
++};
++static std::mutex docsMutex;
++static std::vector<std::shared_ptr<Doc>> docs;
++static std::atomic<unsigned> nextDocId(1);
++
++static std::shared_ptr<Doc> findDoc(JNIEnv* env, jobject instance)
++{
++    std::lock_guard<std::mutex> lock(docsMutex);
++    for (const auto& d : docs)
++        if (env->IsSameObject(d->activity, instance))
++            return d;
++    return nullptr;
++}
++
++static COKitDocument* docOf(JNIEnv* env, jobject instance)
++{
++    auto d = findDoc(env, instance);
++    DocumentData* data = d ? DocumentData::getIfExists(d->id) : nullptr;
++    return data ? data->loKitDocument : nullptr;
++}
+ static JavaVM* javaVM = nullptr;
+ static bool lokInitialized = false;
+-static std::mutex coolwsdRunningMutex;
+ 
+ // Remember the reference to the LOActivity
+ jclass g_loActivityClz = nullptr;
+@@ -97,144 +128,151 @@ public:
+     JNIEnv *getEnv() const { return _env; }
+ };
+ 
+-static void send2JS(const JNIThreadContext &jctx, const std::vector<char>& buffer)
++static void send2JS(const JNIThreadContext &jctx, jobject activity, const std::vector<char>& buffer)
+ {
+-    LOG_DBG("Send to JS: " << COOLProtocol::getAbbreviatedMessage(buffer.data(), buffer.size()));
+-
+     JNIEnv *env = jctx.getEnv();
+-
+     jbyteArray jmessage = env->NewByteArray(buffer.size());
+-    env->SetByteArrayRegion(jmessage, 0, buffer.size(),
+-                            reinterpret_cast<const jbyte *>(buffer.data()));
+-
+-    jmethodID callFakeWebsocket = env->GetMethodID(g_loActivityClz, "rawCallFakeWebsocketOnMessage", "([B)V");
+-    env->CallVoidMethod(g_loActivityObj, callFakeWebsocket, jmessage);
++    env->SetByteArrayRegion(jmessage, 0, buffer.size(), reinterpret_cast<const jbyte *>(buffer.data()));
++    jclass clz = env->GetObjectClass(activity);
++    jmethodID method = env->GetMethodID(clz, "rawCallFakeWebsocketOnMessage", "([B)V");
++    env->CallVoidMethod(activity, method, jmessage);
+     env->DeleteLocalRef(jmessage);
+-
++    env->DeleteLocalRef(clz);
+     if (env->ExceptionCheck())
+         env->ExceptionDescribe();
+ }
+ 
+-void postDirectMessage(std::string message)
++void postDirectMessage(unsigned appDocId, std::string message)
+ {
+     JNIThreadContext ctx;
+     JNIEnv *env = ctx.getEnv();
+-
++    jobject activity = nullptr;
++    {
++        std::lock_guard<std::mutex> lock(docsMutex);
++        for (const auto& d : docs)
++            if (d->id == appDocId)
++                activity = env->NewLocalRef(d->activity);
++    }
++    if (!activity)
++        return;
+     jstring jstr = env->NewStringUTF(message.c_str());
+-    jmethodID callPostMobileMessage = env->GetMethodID(g_loActivityClz, "postMobileMessage", "(Ljava/lang/String;)V");
+-    env->CallVoidMethod(g_loActivityObj, callPostMobileMessage, jstr);
++    jclass clz = env->GetObjectClass(activity);
++    jmethodID method = env->GetMethodID(clz, "postMobileMessage", "(Ljava/lang/String;)V");
++    env->CallVoidMethod(activity, method, jstr);
+     env->DeleteLocalRef(jstr);
+-
++    env->DeleteLocalRef(clz);
++    env->DeleteLocalRef(activity);
+     if (env->ExceptionCheck())
+         env->ExceptionDescribe();
+ }
+ 
+-/// Close the document.
+-void closeDocument()
++/// Close one document and wait until the kit has released it.
++static void closeDocument(JNIEnv* env, jobject instance)
+ {
+-    // Close one end of the socket pair, that will wake up the forwarding thread that was constructed in HULLO
+-    fakeSocketClose(closeNotificationPipeForForwardingThread[0]);
+-    LOG_DBG("Waiting for COOLWSD to finish...");
+-    std::unique_lock<std::mutex> coolwsdLock(coolwsdRunningMutex);
+-    LOG_DBG("COOLWSD has finished.");
++    auto d = findDoc(env, instance);
++    if (!d || d->closing)
++        return;
++    d->closing = true;
++    if (d->closePipe[0] == -1)
++        DocumentData::deallocate(d->id);
++    else
++    {
++        fakeSocketClose(d->closePipe[0]);
++        const unsigned id = d->id;
++        std::thread([id]
++                    {
++                        for (int i = 0; i < 600 && DocumentData::getIfExists(id); ++i)
++                            std::this_thread::sleep_for(std::chrono::milliseconds(50));
++                        __android_log_print(ANDROID_LOG_INFO, "zodoc", "close %u released=%d", id, !DocumentData::getIfExists(id));
++                    }).detach();
++    }
++    std::lock_guard<std::mutex> lock(docsMutex);
++    for (auto it = docs.begin(); it != docs.end(); ++it)
++        if (*it == d)
++        {
++            env->DeleteGlobalRef(d->activity);
++            docs.erase(it);
++            break;
++        }
+ }
+ 
+-/// Handle a message from JavaScript.
+-extern "C" JNIEXPORT void JNICALL
+-Java_org_libreoffice_androidlib_LOActivity_postMobileMessageNative(JNIEnv *env, jobject, jstring message)
++static std::string mediaFor(const std::string& tag)
+ {
+-    const char *string_value = env->GetStringUTFChars(message, nullptr);
+-
+-    if (string_value)
++    std::lock_guard<std::mutex> lock(docsMutex);
++    for (const auto& d : docs)
+     {
+-        LOG_DBG("From JS: cool: " << string_value);
+-
+-        // we need a copy, because we can get a new one while we are still
+-        // taking down the old one
+-        const int currentFakeClientFd = fakeClientFd;
+-
+-        if (strcmp(string_value, "HULLO") == 0)
+-        {
+-            // Now we know that the JS has started completely
+-
+-            // Contact the permanently (during app lifetime) listening COOLWSD server
+-            // "public" socket
+-            assert(coolwsd_server_socket_fd != -1);
++        DocumentData* data = DocumentData::getIfExists(d->id);
++        auto broker = data ? data->docBroker.lock() : nullptr;
++        if (!broker)
++            continue;
++        std::string path = broker->getEmbeddedMediaPath(tag);
++        if (!path.empty())
++            return path;
++    }
++    return std::string();
++}
+ 
+-            int rc = fakeSocketConnect(currentFakeClientFd, coolwsd_server_socket_fd);
+-            assert(rc != -1);
++/// Handle a message from JavaScript.
++extern "C" JNIEXPORT void JNICALL
++Java_org_libreoffice_androidlib_LOActivity_postMobileMessageNative(JNIEnv *env, jobject instance, jstring message)
++{
++    const char *value = env->GetStringUTFChars(message, nullptr);
++    if (!value)
++        return;
++    const std::string text(value);
++    env->ReleaseStringUTFChars(message, value);
+ 
+-            // Create a socket pair to notify the below thread when the document has been closed
+-            fakeSocketPipe2(closeNotificationPipeForForwardingThread);
++    auto d = findDoc(env, instance);
++    if (!d)
++        return;
+ 
+-            // Start another thread to read responses and forward them to the JavaScript
+-            std::thread([currentFakeClientFd]
++    if (text == "BYE")
++        closeDocument(env, instance);
++    else if (text == "HULLO")
++    {
++        if (d->closePipe[0] != -1)
++            return;
++        for (int i = 0; i < 500 && coolwsd_server_socket_fd == -1; ++i)
++            std::this_thread::sleep_for(std::chrono::milliseconds(10));
++        fakeSocketConnect(d->fd, coolwsd_server_socket_fd);
++        fakeSocketPipe2(d->closePipe);
++        jobject activity = env->NewGlobalRef(d->activity);
++        std::thread([d, activity]
++                    {
++                        ProcUtil::setThreadName("app2js");
++                        JNIThreadContext ctx;
++                        while (true)
+                         {
+-                            ProcUtil::setThreadName("app2js");
+-                            JNIThreadContext ctx;
+-                            while (true)
++                            struct pollfd pollfd[2];
++                            pollfd[0].fd = d->fd;
++                            pollfd[0].events = POLLIN;
++                            pollfd[1].fd = d->closePipe[1];
++                            pollfd[1].events = POLLIN;
++                            if (fakeSocketPoll(pollfd, 2, -1) <= 0)
++                                break;
++                            if (pollfd[1].revents == POLLIN)
+                             {
+-                               struct pollfd pollfd[2];
+-                               pollfd[0].fd = currentFakeClientFd;
+-                               pollfd[0].events = POLLIN;
+-                               pollfd[1].fd = closeNotificationPipeForForwardingThread[1];
+-                               pollfd[1].events = POLLIN;
+-                               if (fakeSocketPoll(pollfd, 2, -1) > 0)
+-                               {
+-                                   if (pollfd[1].revents == POLLIN)
+-                                   {
+-                                       LOG_DBG("app2js: closing the sockets");
+-                                       // The code below handling the "BYE" fake Websocket
+-                                       // message has closed the other end of the
+-                                       // closeNotificationPipeForForwardingThread. Let's close
+-                                       // the other end too just for cleanliness, even if a
+-                                       // FakeSocket as such is not a system resource so nothing
+-                                       // is saved by closing it.
+-                                       fakeSocketClose(closeNotificationPipeForForwardingThread[1]);
+-
+-                                       // Close our end of the fake socket connection to the
+-                                       // ClientSession thread, so that it terminates
+-                                       fakeSocketClose(currentFakeClientFd);
+-
+-                                       return;
+-                                   }
+-                                   if (pollfd[0].revents == POLLIN)
+-                                   {
+-                                       int n = fakeSocketAvailableDataLength(currentFakeClientFd);
+-                                       if (n == 0)
+-                                           return;
+-                                       std::vector<char> buf(n);
+-                                       n = fakeSocketRead(currentFakeClientFd, buf.data(), n);
+-                                       send2JS(ctx, buf);
+-                                   }
+-                               }
+-                               else
+-                                   break;
+-                           }
+-                           assert(false);
+-                        }).detach();
+-
+-            // First we simply send it the URL. This corresponds to the GET request with Upgrade to
+-            // WebSocket.
+-            LOG_DBG("Actually sending to Online:" << fileURL);
+-
+-            // Send the document URL to COOLWSD to setup the docBroker URL
+-            fakeSocketWriteQueue(currentFakeClientFd, fileURL.c_str(), fileURL.size());
+-        }
+-        else if (strcmp(string_value, "BYE") == 0)
+-        {
+-            LOG_DBG("Document window terminating on JavaScript side. Closing our end of the socket.");
+-
+-            closeDocument();
+-        }
+-        else
+-        {
+-            // Send the message to COOLWSD
+-            fakeSocketWriteQueue(currentFakeClientFd, string_value, strlen(string_value));
+-        }
++                                fakeSocketClose(d->closePipe[1]);
++                                fakeSocketClose(d->fd);
++                                break;
++                            }
++                            if (pollfd[0].revents == POLLIN)
++                            {
++                                int n = fakeSocketAvailableDataLength(d->fd);
++                                if (n == 0)
++                                    break;
++                                std::vector<char> buf(n);
++                                n = fakeSocketRead(d->fd, buf.data(), n);
++                                send2JS(ctx, activity, buf);
++                            }
++                        }
++                        ctx.getEnv()->DeleteGlobalRef(activity);
++                    }).detach();
++        const std::string hello = d->url + " " + std::to_string(d->id);
++        fakeSocketWriteQueue(d->fd, hello.c_str(), hello.size());
+     }
+     else
+-        LOG_DBG("From JS: cool: some object");
++        fakeSocketWriteQueue(d->fd, text.c_str(), text.size());
+ }
+ 
+ extern "C" jboolean cokit_initialize(JNIEnv* env, jstring dataDir, jstring cacheDir, jstring apkFile, jobject assetManager);
+@@ -243,71 +281,61 @@ extern "C" jboolean cokit_initialize(JNIEnv* env, jstring dataDir, jstring cache
+ extern "C" JNIEXPORT void JNICALL
+ Java_org_libreoffice_androidlib_LOActivity_createCOOLWSD(JNIEnv *env, jobject instance, jstring dataDir, jstring cacheDir, jstring apkFile, jobject assetManager, jstring loadFileURL, jstring uiMode, jstring userName)
+ {
+-    fileURL = std::string(env->GetStringUTFChars(loadFileURL, nullptr));
++    closeDocument(env, instance);
+ 
+-    // remember the LOActivity class and object to be able to call back
+-    env->DeleteGlobalRef(g_loActivityClz);
+-    env->DeleteGlobalRef(g_loActivityObj);
++    auto d = std::make_shared<Doc>();
++    d->url = copyJavaString(env, loadFileURL);
++    d->activity = env->NewGlobalRef(instance);
++    d->id = nextDocId++;
++    DocumentData::allocate(d->id);
+ 
+-    jclass clz = env->GetObjectClass(instance);
+-    g_loActivityClz = (jclass) env->NewGlobalRef(clz);
+-    g_loActivityObj = env->NewGlobalRef(instance);
+-
+-    // already initialized?
+-    if (lokInitialized)
++    if (!lokInitialized)
+     {
+-        // close the previous document so that we can wait for the new HULLO
+-        closeDocument();
+-        return;
+-    }
+-    const std::string userInterfaceMode = std::string(env->GetStringUTFChars(uiMode, nullptr));
+-    setupKitEnvironment(userInterfaceMode);
+-    static const std::string userNameString = std::string(env->GetStringUTFChars(userName, nullptr));
+-    user_name = userNameString.c_str();
+-    lokInitialized = true;
+-    cokit_initialize(env, dataDir, cacheDir, apkFile, assetManager);
+-
+-    ProcUtil::setThreadName("main");
+-
+-    fakeSocketSetLoggingCallback([](const std::string& line)
+-                                 {
+-                                     LOG_DBG(line);
+-                                 });
+-
+-    std::thread([]
+-                {
+-                    char *argv[2];
+-                    argv[0] = strdup("mobile");
+-                    argv[1] = nullptr;
+-                    ProcUtil::setThreadName("app");
+-                    while (true)
++        const std::string userInterfaceMode = std::string(env->GetStringUTFChars(uiMode, nullptr));
++        setupKitEnvironment(userInterfaceMode);
++        static const std::string userNameString = std::string(env->GetStringUTFChars(userName, nullptr));
++        user_name = userNameString.c_str();
++        lokInitialized = true;
++        cokit_initialize(env, dataDir, cacheDir, apkFile, assetManager);
++        ProcUtil::setThreadName("main");
++        fakeSocketSetLoggingCallback([](const std::string& line) { LOG_DBG(line); });
++
++        std::thread([]
+                     {
+-                        LOG_DBG("Creating COOLWSD");
++                        char *argv[2];
++                        argv[0] = strdup("mobile");
++                        argv[1] = nullptr;
++                        ProcUtil::setThreadName("app");
++                        while (true)
+                         {
+-                            std::unique_lock<std::mutex> lock(coolwsdRunningMutex);
+-                            fakeClientFd = fakeSocketSocket();
+-                            LOG_DBG("createCOOLWSD created fakeClientFd: " << fakeClientFd);
+-                            std::unique_ptr<COOLWSD> coolwsd = std::make_unique<COOLWSD>();
+-                            coolwsd->run(1, argv);
++                            {
++                                std::unique_ptr<COOLWSD> coolwsd = std::make_unique<COOLWSD>();
++                                coolwsd->run(1, argv);
++                            }
++                            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                         }
+-                        LOG_DBG("One run of COOLWSD completed");
+-                        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+-                    }
+-                }).detach();
++                    }).detach();
++    }
++
++    d->fd = fakeSocketSocket();
++    std::lock_guard<std::mutex> lock(docsMutex);
++    docs.push_back(d);
+ }
+ 
+ extern "C"
+ JNIEXPORT void JNICALL
+-Java_org_libreoffice_androidlib_LOActivity_saveAs(JNIEnv *env, jobject,
++Java_org_libreoffice_androidlib_LOActivity_saveAs(JNIEnv *env, jobject instance,
+                                                   jstring fileUri_, jstring format_,
+                                                   jstring options_) {
++    if (!docOf(env, instance))
++        return;
+     const char *fileUri = env->GetStringUTFChars(fileUri_, 0);
+     const char *format = env->GetStringUTFChars(format_, 0);
+     const char *options = nullptr;
+     if (options_ != nullptr)
+         options = env->GetStringUTFChars(options_, 0);
+ 
+-    getLOKDocumentForAndroidOnly()->saveAs(fileUri, format, options);
++    docOf(env, instance)->saveAs(fileUri, format, options);
+ 
+     env->ReleaseStringUTFChars(fileUri_, fileUri);
+     env->ReleaseStringUTFChars(format_, format);
+@@ -317,15 +345,17 @@ Java_org_libreoffice_androidlib_LOActivity_saveAs(JNIEnv *env, jobject,
+ 
+ extern "C"
+ JNIEXPORT void JNICALL
+-Java_org_libreoffice_androidlib_LOActivity_postUnoCommand(JNIEnv* pEnv, jobject,
++Java_org_libreoffice_androidlib_LOActivity_postUnoCommand(JNIEnv* pEnv, jobject instance,
+                                                           jstring command, jstring arguments, jboolean bNotifyWhenFinished)
+ {
++    if (!docOf(pEnv, instance))
++        return;
+     const char* pCommand = pEnv->GetStringUTFChars(command, nullptr);
+     const char* pArguments = nullptr;
+     if (arguments != nullptr)
+         pArguments = pEnv->GetStringUTFChars(arguments, nullptr);
+ 
+-    getLOKDocumentForAndroidOnly()->postUnoCommand(pCommand, pArguments, bNotifyWhenFinished);
++    docOf(pEnv, instance)->postUnoCommand(pCommand, pArguments, bNotifyWhenFinished);
+ 
+     pEnv->ReleaseStringUTFChars(command, pCommand);
+     if (arguments != nullptr)
+@@ -351,8 +381,10 @@ const char* copyJavaString(JNIEnv* pEnv, jstring aJavaString)
+ 
+ extern "C"
+ JNIEXPORT jboolean JNICALL
+-Java_org_libreoffice_androidlib_LOActivity_getClipboardContent(JNIEnv *env, jobject, jobject lokClipboardData)
++Java_org_libreoffice_androidlib_LOActivity_getClipboardContent(JNIEnv *env, jobject instance, jobject lokClipboardData)
+ {
++    if (!docOf(env, instance))
++        return false;
+     const char** mimeTypes = nullptr;
+     std::vector<std::string> outMimeTypes;
+     std::vector<std::vector<char>> outStreams;
+@@ -368,7 +400,7 @@ Java_org_libreoffice_androidlib_LOActivity_getClipboardContent(JNIEnv *env, jobj
+     jclass class_LokClipboardData = env->GetObjectClass(lokClipboardData);
+     jfieldID fieldId_LokClipboardData_clipboardEntries = env->GetFieldID(class_LokClipboardData , "clipboardEntries", "Ljava/util/ArrayList;");
+ 
+-    auto items = getLOKDocumentForAndroidOnly()->getClipboard(mimeTypes);
++    auto items = docOf(env, instance)->getClipboard(mimeTypes);
+     if (items.empty())
+     {
+         LOG_DBG("failed to fetch mime-types");
+@@ -401,7 +433,7 @@ Java_org_libreoffice_androidlib_LOActivity_getClipboardContent(JNIEnv *env, jobj
+ 
+     const char* mimeTypesHTML[] = { "text/plain;charset=utf-8", "text/html", nullptr };
+ 
+-    items = getLOKDocumentForAndroidOnly()->getClipboard(mimeTypesHTML);
++    items = docOf(env, instance)->getClipboard(mimeTypesHTML);
+     if (items.empty())
+     {
+         LOG_DBG("failed to fetch mime-types");
+@@ -437,7 +469,9 @@ Java_org_libreoffice_androidlib_LOActivity_getClipboardContent(JNIEnv *env, jobj
+ 
+ extern "C"
+ JNIEXPORT void JNICALL
+-Java_org_libreoffice_androidlib_LOActivity_setClipboardContent(JNIEnv *env, jobject, jobject lokClipboardData) {
++Java_org_libreoffice_androidlib_LOActivity_setClipboardContent(JNIEnv *env, jobject instance, jobject lokClipboardData) {
++    if (!docOf(env, instance))
++        return;
+     jclass class_ArrayList= env->FindClass("java/util/ArrayList");
+     jmethodID methodId_ArrayList_ToArray = env->GetMethodID(class_ArrayList, "toArray", "()[Ljava/lang/Object;");
+ 
+@@ -478,18 +512,20 @@ Java_org_libreoffice_androidlib_LOActivity_setClipboardContent(JNIEnv *env, jobj
+         pStreams[nEntryIndex] = dataArray;
+     }
+ 
+-    getLOKDocumentForAndroidOnly()->setClipboard(nEntrySize, pMimeTypes, pSizes, pStreams);
++    docOf(env, instance)->setClipboard(nEntrySize, pMimeTypes, pSizes, pStreams);
+ }
+ 
+ extern "C"
+ JNIEXPORT void JNICALL
+-Java_org_libreoffice_androidlib_LOActivity_paste(JNIEnv *env, jobject, jstring inMimeType, jbyteArray inData) {
++Java_org_libreoffice_androidlib_LOActivity_paste(JNIEnv *env, jobject instance, jstring inMimeType, jbyteArray inData) {
++    if (!docOf(env, instance))
++        return;
+     const char* mimeType = env->GetStringUTFChars(inMimeType, nullptr);
+ 
+     size_t dataArrayLength = env->GetArrayLength(inData);
+     char* dataArray = new char[dataArrayLength];
+     env->GetByteArrayRegion(inData, 0, dataArrayLength, reinterpret_cast<jbyte*>(dataArray));
+-    getLOKDocumentForAndroidOnly()->paste(mimeType, dataArray, dataArrayLength);
++    docOf(env, instance)->paste(mimeType, dataArray, dataArrayLength);
+     env->ReleaseStringUTFChars(inMimeType, mimeType);
+ }
+ 
+@@ -497,7 +533,7 @@ extern "C"
+ JNIEXPORT jstring JNICALL
+ Java_org_libreoffice_androidlib_COWebViewClient_getEmbeddedMediaPath(JNIEnv *env, jobject, jstring inTag) {
+     std::string tag = copyJavaString(env, inTag);
+-    std::string mediaPath = getDocumentBrokerForAndroidOnly()->getEmbeddedMediaPath(tag);
++    std::string mediaPath = mediaFor(tag);
+     return env->NewStringUTF(mediaPath.c_str());
+ }
+ 
+diff --git a/android/lib/src/main/cpp/androidapp.hpp b/android/lib/src/main/cpp/androidapp.hpp
+index e7f79aa77..7d3410df5 100644
+--- a/android/lib/src/main/cpp/androidapp.hpp
++++ b/android/lib/src/main/cpp/androidapp.hpp
+@@ -10,6 +10,6 @@ extern int coolwsd_server_socket_fd;
+ extern const char* user_name;
+ 
+ /** Equivalent of postMobileMessage(), but called directly from the native code. */
+-void postDirectMessage(std::string message);
++void postDirectMessage(unsigned appDocId, std::string message);
+ 
+ /* vim:set shiftwidth=4 softtabstop=4 expandtab cinoptions=b1,g0,N-s cinkeys+=0=break: */
+diff --git a/common/Common.hpp b/common/Common.hpp
+index 1b7293216..ac243b344 100644
+--- a/common/Common.hpp
++++ b/common/Common.hpp
+@@ -20,7 +20,7 @@
+ // One kit process hosts several open documents at once, each identified by its
+ // mobileAppDocId. True for iOS and the CODA desktop apps.
+ // The plain server and Android instead run one document per process.
+-#if defined(IOS) || defined(QTAPP) || defined(MACOS) || defined(_WIN32)
++#if defined(IOS) || defined(QTAPP) || defined(MACOS) || defined(_WIN32) || defined(__ANDROID__)
+ #define DOCS_SHARE_PROCESS true
+ #else
+ #define DOCS_SHARE_PROCESS false
+diff --git a/engine/sc/source/ui/view/gridwin4.cxx b/engine/sc/source/ui/view/gridwin4.cxx
+index d1576a4ea..0c92c8d85 100644
+--- a/engine/sc/source/ui/view/gridwin4.cxx
++++ b/engine/sc/source/ui/view/gridwin4.cxx
+@@ -1729,6 +1729,10 @@ void ScGridWindow::PaintTile( VirtualDevice& rDevice,
+ // FIXME: is this called some
+ //        Point aScrPos = mrViewData.GetScrPos( nX1, nY1, eWhich );
+ 
++    // zoom-independent reference for text widths
++    ScopedVclPtrInstance<VirtualDevice> xTileFmtDev;
++    xTileFmtDev->SetMapMode(MapMode(MapUnit::Map100thMM));
++
+     ScOutputData aOutputData(&rDevice, OUTTYPE_WINDOW, aTabInfo, &rDoc, nTab,
+                              -nTopLeftTileColOffset,
+                              -nTopLeftTileRowOffset,
+@@ -1760,6 +1764,8 @@ void ScGridWindow::PaintTile( VirtualDevice& rDevice,
+         aOutputData.SetSpellCheckContext(mpSpellCheckCxt.get());
+     }
+ 
++    aOutputData.SetFmtDevice(xTileFmtDev.get());
++
+     // draw the content
+     DrawContent(rDevice, aTabInfo, aOutputData, true);
+     rDevice.SetMapMode(aOriginalMode);
+diff --git a/kit/ChildSession.cpp b/kit/ChildSession.cpp
+index 08c8f90d5..5991079ce 100644
+--- a/kit/ChildSession.cpp
++++ b/kit/ChildSession.cpp
+@@ -6655,7 +6655,7 @@ void ChildSession::loKitCallback(const COKitCallbackType type, const std::string
+                           }
+                         }];
+ #elif defined(__ANDROID__)
+-                    postDirectMessage("SAVE " + payload);
++                    postDirectMessage(_docManager->getMobileAppDocId(), "SAVE " + payload);
+ #endif
+                 }
+             }
+diff --git a/kit/Kit.cpp b/kit/Kit.cpp
+index 9ca33ecd9..a487f4474 100644
+--- a/kit/Kit.cpp
++++ b/kit/Kit.cpp
+@@ -2581,7 +2581,7 @@ std::shared_ptr<COKitDocument> Document::load(const std::shared_ptr<ChildSession
+         LOG_DBG("Calling lokit::documentLoad(" << anonymizeUrl(url) << ", \"" << options << "\")");
+         const auto start = std::chrono::steady_clock::now();
+         _loKitDocument.reset(_loKit->documentLoadWithOptions(url, options.c_str()));
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) && !DOCS_SHARE_PROCESS
+         _loKitDocumentForAndroidOnly = _loKitDocument;
+         {
+             std::unique_lock<std::mutex> docBrokersLock(DocBrokersMutex);
+@@ -4141,6 +4141,32 @@ static void copyCertificateDatabaseToTmp(Poco::Path const& jailPath)
+ 
+ #endif
+ 
++#if defined(__ANDROID__) && DOCS_SHARE_PROCESS
++#include <future>
++#include <thread>
++
++// One thread does cok_init_2 and runLoop for every document.
++static std::future<COKit*> initAndroidKitThread(const std::string& userInterface)
++{
++    std::promise<COKit*> promise;
++    std::future<COKit*> future = promise.get_future();
++    std::thread(
++        [p = std::move(promise), ui = userInterface]() mutable
++        {
++            ProcUtil::setThreadName("lokit_runloop");
++            setupKitEnvironment(ui);
++            COKit* kit = cok_init_2(nullptr, nullptr);
++            p.set_value(kit);
++            if (!kit)
++                return;
++            static int dummy;
++            kit->runLoop(pollCallback, wakeCallback, &dummy);
++            LOG_ERR("runLoop unexpectedly returned");
++        }).detach();
++    return future;
++}
++#endif
++
+ #if defined(QTAPP) || defined(MACOS) || defined(_WIN32)
+ 
+ #include <SettingsStorage.hpp> // Desktop::getConfigPath()
+@@ -4984,6 +5010,8 @@ void lokit_main(
+ #elif defined(QTAPP) || defined(MACOS) || defined(_WIN32)
+         // For macOS, this is the MOBILEAPP case
+         static COKit* kit = initKitRunLoopThread(mainKit).get();
++#elif defined(__ANDROID__) && DOCS_SHARE_PROCESS
++        static COKit* kit = initAndroidKitThread(userInterface).get();
+ #else
+         // FIXME: I wonder for which platform this is supposed to be? Android?
+         static COKit *kit = cok_init_2(nullptr, nullptr);
