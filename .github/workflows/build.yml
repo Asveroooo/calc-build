@@ -1,3 +1,33 @@
+name: build
+on: workflow_dispatch
+defaults:
+  run:
+    shell: bash
+jobs:
+  so:
+    runs-on: ubuntu-24.04
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/ccache
+      CCACHE_MAXSIZE: 5G
+    steps:
+      - name: Disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af
+          df -h .
+      - name: Deps
+        run: |
+          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get update
+          sudo apt-get build-dep -y libreoffice
+          sudo apt-get install -y gperf flex bison nasm zip meson ccache
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;29.0.14206865" >/dev/null || true
+          test -f $ANDROID_HOME/ndk/29.0.14206865/meta/abis.json
+      - name: Source
+        run: |
+          git clone --depth 1 --branch cp-26.04.6-2 https://gerrit.collaboraoffice.com/online src
+          cd src
+          git rev-parse HEAD | grep '^38e5d6ebe'
       - name: Patch
         run: |
           cd src
