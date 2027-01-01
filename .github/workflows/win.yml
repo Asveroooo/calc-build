@@ -59,13 +59,14 @@ jobs:
           set -o pipefail
           export PATH="$(cygpath -u "$USERPROFILE")/bin:$PATH"
           export COMSPEC='C:\Windows\System32\cmd.exe'
+          export with_strawberry_perl_portable="$(cygpath -m "$USERPROFILE")/co/spp"
           mkdir -p /c/co-build && cd /c/co-build
           cat > autogen.input <<EOF
           --with-distro=CODAWindows
           --build=x86_64-pc-cygwin
           --host=aarch64-pc-cygwin
           --with-visual-studio=2026
-          --with-strawberry-perl-portable=$(cygpath -m "$USERPROFILE")/co/spp
+          --with-strawberry-perl-portable=$with_strawberry_perl_portable
           --with-external-tar=C:/co-tar
           --with-lang=en-US
           COMSPEC=C:\Windows\System32\cmd.exe
@@ -78,4 +79,4 @@ jobs:
           name: win-logs
           path: |
             C:/co-build/configure.log
-            C:/co-build/engine/config.log
+            C:/co-build/**/config.log
