@@ -58,6 +58,7 @@ jobs:
         run: |
           set -o pipefail
           export PATH="$(cygpath -u "$USERPROFILE")/bin:$PATH"
+          export COMSPEC='C:\Windows\System32\cmd.exe'
           mkdir -p /c/co-build && cd /c/co-build
           cat > autogen.input <<EOF
           --with-distro=CODAWindows
