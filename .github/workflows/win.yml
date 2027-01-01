@@ -52,9 +52,9 @@ jobs:
         run: |
           git clone --depth 1 --branch cp-26.04.6-2 https://gerrit.collaboraoffice.com/online /c/co
           git -C /c/co apply --verbose "$(cygpath -u "$GITHUB_WORKSPACE")/mod-patch.diff"
-          sed -i '/--with-external-tar=\$TARFILE_LOCATION"/a\    test -n "$with_strawberry_perl_portable" && sub_conf_opts="$sub_conf_opts --with-strawberry-perl-portable=$with_strawberry_perl_portable"\n    test -n "$COMSPEC" && sub_conf_opts="$sub_conf_opts COMSPEC=$COMSPEC"' /c/co/engine/configure.ac
-          grep -n -A2 'with-external-tar=\$TARFILE_LOCATION' /c/co/engine/configure.ac
-          grep -q 'with-strawberry-perl-portable=\$with_strawberry_perl_portable' /c/co/engine/configure.ac
+          sed -i '/--with-external-tar=\$TARFILE_LOCATION"/a\    test -n "$with_strawberry_perl_portable" && sub_conf_opts="$sub_conf_opts --with-strawberry-perl-portable=$with_strawberry_perl_portable"\n    test -n "$COMSPEC" && sub_conf_opts="$sub_conf_opts COMSPEC=$COMSPEC"\n    test -n "$with_visual_studio" && sub_conf_opts="$sub_conf_opts --with-visual-studio=$with_visual_studio"' /c/co/engine/configure.ac
+          grep -n -A3 'with-external-tar=\$TARFILE_LOCATION' /c/co/engine/configure.ac
+          grep -q 'with-visual-studio=\$with_visual_studio' /c/co/engine/configure.ac
 
       - name: Configure engine
         shell: bash
