@@ -68,6 +68,7 @@ jobs:
           --with-strawberry-perl-portable=$(cygpath -m "$USERPROFILE")/co/spp
           --with-external-tar=C:/co-tar
           --with-lang=en-US
+          COMSPEC=C:\Windows\System32\cmd.exe
           EOF
           /c/co/windows/coda/build/autogen.sh 2>&1 | tee configure.log
 
