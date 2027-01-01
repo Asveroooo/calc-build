@@ -52,6 +52,9 @@ jobs:
         run: |
           git clone --depth 1 --branch cp-26.04.6-2 https://gerrit.collaboraoffice.com/online /c/co
           git -C /c/co apply --verbose "$(cygpath -u "$GITHUB_WORKSPACE")/mod-patch.diff"
+          sed -i '/--with-external-tar=\$TARFILE_LOCATION"/a\    test -n "$with_strawberry_perl_portable" && sub_conf_opts="$sub_conf_opts --with-strawberry-perl-portable=$with_strawberry_perl_portable"\n    test -n "$COMSPEC" && sub_conf_opts="$sub_conf_opts COMSPEC=$COMSPEC"' /c/co/engine/configure.ac
+          grep -n -A2 'with-external-tar=\$TARFILE_LOCATION' /c/co/engine/configure.ac
+          grep -q 'with-strawberry-perl-portable=\$with_strawberry_perl_portable' /c/co/engine/configure.ac
 
       - name: Configure engine
         shell: bash
@@ -59,14 +62,13 @@ jobs:
           set -o pipefail
           export PATH="$(cygpath -u "$USERPROFILE")/bin:$PATH"
           export COMSPEC='C:\Windows\System32\cmd.exe'
-          export with_strawberry_perl_portable="$(cygpath -m "$USERPROFILE")/co/spp"
           mkdir -p /c/co-build && cd /c/co-build
           cat > autogen.input <<EOF
           --with-distro=CODAWindows
           --build=x86_64-pc-cygwin
           --host=aarch64-pc-cygwin
           --with-visual-studio=2026
-          --with-strawberry-perl-portable=$with_strawberry_perl_portable
+          --with-strawberry-perl-portable=$(cygpath -m "$USERPROFILE")/co/spp
           --with-external-tar=C:/co-tar
           --with-lang=en-US
           COMSPEC=C:\Windows\System32\cmd.exe
