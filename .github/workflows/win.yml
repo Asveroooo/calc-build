@@ -92,27 +92,11 @@ jobs:
           EOF
           /c/co/windows/coda/build/autogen.sh 2>&1 | tee configure.log
 
-      - name: Pindah folder temp
-        shell: bash
-        run: |
-          mkdir -p /c/co-tmp
-          cd /c/co-build
-          {
-            echo "== file berisi msys64/tmp"
-            grep -rlI 'msys64/tmp' engine --include='*.mk' --include='*.sh' --include='*.props' || true
-            echo "== baris temp"
-            grep -nE 'TEMP_DIRECTORY|TMPDIR|\bTEMP\b|\bTMP\b' engine/config_*.mk /c/co/engine/external/python3/ExternalProject_python3.mk /c/co/engine/solenv/gbuild/ExternalProject.mk /c/co/engine/solenv/gbuild/gbuild.mk || true
-          } > diag.txt
-          find engine -maxdepth 3 -name 'config_*.mk' -exec sed -i 's#C:/msys64/tmp#C:/co-tmp#g' {} +
-          cat diag.txt
-
       - name: Build engine
         id: make
         shell: pwsh
         run: |
-          $env:TMP = 'C:\co-tmp'
-          $env:TEMP = 'C:\co-tmp'
-          $env:TMPDIR = 'C:/co-tmp'
+          $env:_CL_ = '/GL-'
           $env:Path = "$env:USERPROFILE\bin;$env:Path"
           $env:COMSPEC = 'C:\Windows\System32\cmd.exe'
           $p = Start-Process "C:\Program Files\Git\bin\bash.exe" -ArgumentList '-c', '"cd /c/co-build && make engine > build.log 2>&1"' -PassThru
@@ -124,7 +108,7 @@ jobs:
           }
           Get-Content C:\co-build\build.log -Tail 80
           Get-PSDrive C
-          if (-not $done) { Write-Host "::warning::BELUM SELESAI, jalankan lagi dengan resume=$env:GITHUB_RUN_ID"; exit 0 }
+          if (-not $done) { Write-Host "::warning::BELUM SELESAI, run ID $env:GITHUB_RUN_ID"; exit 0 }
           if ($p.ExitCode) { Write-Host "::error::ENGINE ERROR"; exit 1 }
           Write-Host "::notice::ENGINE SELESAI, run ID $env:GITHUB_RUN_ID"
 
@@ -151,5 +135,4 @@ jobs:
           path: |
             C:/co-build/build.log
             C:/co-build/configure.log
-            C:/co-build/diag.txt
             C:/co-build/**/config.log
