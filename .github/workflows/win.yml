@@ -96,7 +96,7 @@ jobs:
         id: make
         shell: pwsh
         run: |
-          $env:_CL_ = '/GL-'
+          $env:_CL_ = '-GL-'
           $env:Path = "$env:USERPROFILE\bin;$env:Path"
           $env:COMSPEC = 'C:\Windows\System32\cmd.exe'
           $p = Start-Process "C:\Program Files\Git\bin\bash.exe" -ArgumentList '-c', '"cd /c/co-build && make engine > build.log 2>&1"' -PassThru
