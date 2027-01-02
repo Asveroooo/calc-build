@@ -165,6 +165,14 @@ jobs:
           if [ -n "$f" ]; then cp "$f" out/; fi
           ls -l out
           df -h .
+      - name: Simbol
+        if: always()
+        run: |
+          T=$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin
+          find src -type f -name liblo-native-code.so -printf '%s %p\n' | sort -n > out/so-list.txt
+          f=$(tail -n 1 out/so-list.txt | cut -d' ' -f2-)
+          $T/llvm-nm -n -C --defined-only "$f" | grep -i ' t ' | gzip > out/symbols.txt.gz || true
+          $T/llvm-readelf -n "$f" out/liblo-native-code.so | grep -E 'File:|Build ID' > out/build-id.txt || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
