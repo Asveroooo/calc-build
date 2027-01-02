@@ -135,6 +135,16 @@ jobs:
                      "    if (mbHasTableStyle)\n"
                      "        pData->SetTableStyleInfo(maTableStyle);\n\n"),
           ])
+          L = 'engine/sw/source/core/layout/layact.cxx'
+          T = 'std::chrono::steady_clock'
+          A = '        m_bInterrupt = comphelper::COKit::anyInput();\n'
+          B = '            aAction.Action(m_pImp->GetShell().GetOut());\n'
+          H = '// Time over already?\n'
+          patch(L, [
+              before(H, f'static {T}::time_point g_aIdleStop;\n\n'),
+              (A, A + f'        if (!m_bInterrupt && g_aIdleStop != {T}::time_point())\n            m_bInterrupt = {T}::now() >= g_aIdleStop;\n'),
+              (B, f'            g_aIdleStop = {T}::now() + std::chrono::milliseconds(50);\n' + B + '            g_aIdleStop = {};\n'),
+          ])
           PY
           git diff
       - uses: actions/cache/restore@v6
