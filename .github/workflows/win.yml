@@ -96,6 +96,8 @@ jobs:
         id: make
         shell: pwsh
         run: |
+          Write-Host "msys tmp ada sebelumnya: $(Test-Path C:\msys64\tmp)"
+          New-Item -ItemType Directory -Force C:\msys64\tmp | Out-Null
           $env:Path = "$env:USERPROFILE\bin;$env:Path"
           $env:COMSPEC = 'C:\Windows\System32\cmd.exe'
           $p = Start-Process "C:\Program Files\Git\bin\bash.exe" -ArgumentList '-c', '"cd /c/co-build && make engine > build.log 2>&1"' -PassThru
