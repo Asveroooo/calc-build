@@ -1,0 +1,14 @@
+name: sumber
+on: workflow_dispatch
+jobs:
+  ambil:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          git clone --depth 1 --branch cp-26.04.6-2 https://gerrit.collaboraoffice.com/online src
+          cd src
+          git ls-files | grep -E '^(kit/|engine/(sw/source/core/(layout|doc|view)|vcl/(source/app|headless|inc/headless)|desktop/source/lib)/|engine/sw/inc/)' | tar czf ../sumber.tar.gz -T -
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sumber
+          path: sumber.tar.gz
